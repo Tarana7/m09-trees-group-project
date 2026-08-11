@@ -1,0 +1,823 @@
+---
+title: "Reflection on Trees with Group Project Data"
+subtitle: "Analytics Objective: Predict Sales Revenue and Evaluate the Importance of Product Category"
+author: "Timothy Arana"
+date: today
+
+format:
+  html:
+    toc: true
+    toc-depth: 4
+    toc-expand: 1
+    toc-location: right-body
+    toc-title: "Contents"
+    number-sections: true
+    code-fold: show
+    code-tools: true
+    theme: cosmo
+    highlight-style: github
+    df-print: paged
+    embed-resources: true
+
+execute:
+  warning: false
+  message: false
+  freeze: true
+---
+
+# Introduction
+
+::: callout-note
+This report applies tree-based machine learning methods to the Retail Sales dataset. The primary analytics objective is to predict Sales Revenue (USD) while evaluating the importance of Product Category and other retail characteristics.
+:::
+
+# Analytics Objective
+
+## Assignment Prompt
+
+State your Analytics Objective for the project. Identify whether the task uses supervised or unsupervised learning, identify the outcome and feature variables, and identify the broader machine learning category.
+
+## Response
+
+The Analytics Objective for this project is to **predict Sales Revenue (USD)** using retail transaction and marketing characteristics while examining the importance of **Product Category** and other predictors.
+
+This is a **supervised learning** problem because the outcome variable, Sales Revenue, is known in the historical dataset and will be used to train the model.
+
+The **outcome variable** is:
+
+-   **Sales Revenue (USD)**
+
+The **feature variables** include:
+
+-   Units Sold
+-   Discount Percentage
+-   Marketing Spend (USD)
+-   Product Category
+-   Store Location
+-   Day of the Week
+-   Holiday Effect
+
+Because Sales Revenue is a continuous numeric outcome, the broader machine learning category is **regression**.
+
+To address the Analytics Objective, I will begin with a **Regression Tree** and follow the full machine learning process described in the tree-based modeling codebook. This will include data splitting, recipe creation, model specification, model fitting, prediction, and model evaluation. Alternative tree-based methods will also be evaluated and compared using 10-fold cross-validation. Feature importance and tree pruning will then be used to interpret the model and evaluate its ability to generalize to new observations.
+
+# Machine Learning Method
+
+## Assignment Prompt
+
+Choose either a Classification Tree or Regression Tree for your chosen machine learning task.
+
+## Response
+
+Because the outcome variable, **Sales Revenue (USD)**, is continuous, a **Regression Tree** is the appropriate decision tree method for this analysis. A Regression Tree divides the data into groups based on predictor values and produces numerical predictions for Sales Revenue.
+
+Regression Trees are useful for this project because they can capture nonlinear relationships and interactions among variables without requiring the relationships to follow a strictly linear form. This is particularly useful for Research Objective 4 because the effect of factors such as Product Category, Discount Percentage, and Units Sold may differ across combinations of retail characteristics.
+
+# Data Preparation
+
+## Libraries
+
+The following R packages are used for data wrangling, visualization, and tree-based machine learning.
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(tidymodels)
+library(janitor)
+
+tidymodels_prefer()
+```
+
+## Data Import
+
+The Retail Sales dataset is imported and variable names are standardized using `clean_names()`.
+
+```{r}
+#| label: data-import
+
+retail <-
+  read_csv("Retail_sales.csv") |>
+  clean_names()
+
+glimpse(retail)
+```
+
+## Data Split
+
+The dataset is divided into training and testing sets. The training data are used to develop the models, while the test data are reserved for evaluating performance on observations that were not used during model fitting.
+
+```{r}
+#| label: data-split
+
+set.seed(6540)
+
+retail_split <-
+  initial_split(
+    retail,
+    prop = 0.80
+  )
+
+retail_train <- training(retail_split)
+retail_test <- testing(retail_split)
+
+nrow(retail_train)
+nrow(retail_test)
+```
+
+## Recipe Creation
+
+A preprocessing recipe is created for predicting Sales Revenue. Holiday Effect is converted to a factor, categorical predictors are converted to dummy variables, and zero-variance predictors are removed.
+
+```{r}
+#| label: retail-recipe
+
+retail_recipe <-
+  recipe(
+    sales_revenue_usd ~
+      units_sold +
+      discount_percentage +
+      marketing_spend_usd +
+      product_category +
+      store_location +
+      day_of_the_week +
+      holiday_effect,
+    data = retail_train
+  ) |>
+  step_mutate(
+    holiday_effect = factor(holiday_effect)
+  ) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_zv(all_predictors())
+
+retail_recipe
+```
+
+# Baseline Regression Tree
+
+## Assignment Prompt
+
+Pick a machine learning method and explain why the method would be the best. Go through the machine learning process, including model specification, model fitting, and model evaluation. Interpret the results.
+
+## Response
+
+A **Regression Tree** was selected because the outcome variable, **Sales Revenue (USD)**, is continuous. Regression trees can model nonlinear relationships and interactions among predictors by recursively splitting the observations into increasingly similar groups. The Module 6 codebook explains that regression trees make predictions using the average outcome within each terminal leaf and choose splits that reduce residual variation. 
+
+### Model Specification
+
+The initial model uses fixed hyperparameters as a baseline. Following the Module 6 codebook, the baseline tree uses a cost-complexity value of 0.001, a maximum tree depth of 8, and a minimum node size of 25.
+
+```{r}
+#| label: baseline-tree-spec
+
+reg_tree_spec <-
+  decision_tree(
+    cost_complexity = 0.001,
+    tree_depth = 8,
+    min_n = 25
+  ) |>
+  set_engine("rpart") |>
+  set_mode("regression")
+
+reg_tree_spec
+```
+
+### Workflow and Model Fitting
+
+The model specification is combined with the preprocessing recipe in a workflow and fitted using the training data.
+
+```{r}
+#| label: baseline-tree-fit
+
+tree_workflow <-
+  workflow() |>
+  add_recipe(retail_recipe) |>
+  add_model(reg_tree_spec)
+
+tree_fit <-
+  fit(
+    tree_workflow,
+    data = retail_train
+  )
+
+tree_fit
+```
+
+### Test-Set Predictions
+
+The fitted Regression Tree is applied to the held-out test data.
+
+```{r}
+#| label: baseline-tree-predictions
+
+tree_predictions <-
+  augment(
+    tree_fit,
+    new_data = retail_test
+  )
+
+tree_predictions |>
+  select(
+    sales_revenue_usd,
+    .pred
+  ) |>
+  slice_head(n = 10)
+```
+
+### Model Evaluation
+
+Because Sales Revenue is continuous, the Regression Tree is evaluated using RMSE, MAE, and R-squared.
+
+```{r}
+#| label: baseline-tree-metrics
+
+tree_metrics <-
+  tree_predictions |>
+  metrics(
+    truth = sales_revenue_usd,
+    estimate = .pred
+  ) |>
+  filter(.metric %in% c("rmse", "mae", "rsq"))
+
+tree_metrics
+```
+
+## Interpretation
+
+The baseline Regression Tree achieved an RMSE of approximately **1959.35**, meaning that its predictions of Sales Revenue differ from the observed values by about $1,959 on the RMSE scale. The MAE was approximately **1470.34**, indicating an average absolute prediction error of about $1,470.
+
+The model produced an R-squared value of approximately **0.4028**, meaning that the Regression Tree explains about **40.3% of the variation in Sales Revenue** in the test data.
+
+Overall, the baseline Regression Tree provides a useful starting point for predicting Sales Revenue. However, the remaining prediction error suggests that alternative tree-based methods may be able to improve predictive performance. The next step is therefore to evaluate additional methods and compare their performance with the baseline Regression Tree.
+
+# Alternative Tree-Based Methods
+
+## Assignment Prompt
+
+What alternative methods can you try to improve the metrics produced above? Try them.
+
+## Response
+
+A single Regression Tree is easy to interpret, but its predictions can be sensitive to the particular splits selected from the training data. An alternative is a **Random Forest**, which combines predictions from many decision trees rather than relying on a single tree.
+
+Random Forest uses bootstrap samples of the training data and introduces randomness in the predictors considered at each split. Combining many trees can reduce the variance associated with a single decision tree and potentially improve predictive performance.
+
+## Random Forest
+
+### Model Specification
+
+```{r}
+#| label: random-forest-spec
+
+rf_spec <-
+  rand_forest(
+    trees = 500,
+    mtry = 5,
+    min_n = 10
+  ) |>
+  set_engine("ranger") |>
+  set_mode("regression")
+
+rf_spec
+```
+
+### Workflow and Model Fitting
+
+```{r}
+#| label: random-forest-fit
+
+rf_workflow <-
+  workflow() |>
+  add_recipe(retail_recipe) |>
+  add_model(rf_spec)
+
+set.seed(6540)
+
+rf_fit <-
+  fit(
+    rf_workflow,
+    data = retail_train
+  )
+
+rf_fit
+```
+
+### Test-Set Evaluation
+
+```{r}
+#| label: random-forest-metrics
+
+rf_predictions <-
+  augment(
+    rf_fit,
+    new_data = retail_test
+  )
+
+rf_metrics <-
+  rf_predictions |>
+  metrics(
+    truth = sales_revenue_usd,
+    estimate = .pred
+  ) |>
+  filter(.metric %in% c("rmse", "mae", "rsq"))
+
+rf_metrics
+```
+
+### Interpretation
+
+The Random Forest achieved an RMSE of approximately **2072.16**, an MAE of approximately **1588.04**, and an R-squared value of approximately **0.3602**.
+
+Compared with the baseline Regression Tree, which achieved an RMSE of **1959.35**, an MAE of **1470.34**, and an R-squared value of **0.4028**, the Random Forest produced weaker predictive performance. Its RMSE and MAE were higher, while its R-squared value was lower.
+
+Therefore, combining many trees through Random Forest did not improve prediction of Sales Revenue using the current model specification. This result demonstrates that a more complex ensemble method does not automatically outperform a single Regression Tree. Additional tree-based methods should be evaluated before selecting the strongest model.
+
+## Boosted Tree
+
+A second alternative is a **Boosted Tree** model. Unlike Random Forest, which builds many trees with randomness and combines their predictions, boosting builds trees sequentially so that later trees focus on improving errors made by earlier trees.
+
+This approach may capture complex nonlinear relationships and interactions among Product Category, Units Sold, Discount Percentage, Marketing Spend, Store Location, and the other predictors.
+
+### Model Specification
+
+```{r}
+#| label: boosted-tree-spec
+
+boost_spec <-
+  boost_tree(
+    trees = 500,
+    tree_depth = 6,
+    learn_rate = 0.05,
+    min_n = 20
+  ) |>
+  set_engine("xgboost") |>
+  set_mode("regression")
+
+boost_spec
+```
+
+### Workflow and Model Fitting
+
+```{r}
+#| label: boosted-tree-fit
+
+boost_workflow <-
+  workflow() |>
+  add_recipe(retail_recipe) |>
+  add_model(boost_spec)
+
+set.seed(6540)
+
+boost_fit <-
+  fit(
+    boost_workflow,
+    data = retail_train
+  )
+
+boost_fit
+```
+
+### Test-Set Evaluation
+
+```{r}
+#| label: boosted-tree-metrics
+
+boost_predictions <-
+  augment(
+    boost_fit,
+    new_data = retail_test
+  )
+
+boost_metrics <-
+  boost_predictions |>
+  metrics(
+    truth = sales_revenue_usd,
+    estimate = .pred
+  ) |>
+  filter(.metric %in% c("rmse", "mae", "rsq"))
+
+boost_metrics
+```
+
+### Interpretation
+
+The Boosted Tree achieved an RMSE of approximately **1963.70**, an MAE of approximately **1456.45**, and an R-squared value of approximately **0.4011**.
+
+Compared with the baseline Regression Tree, the Boosted Tree produced a slightly higher RMSE and slightly lower R-squared value, indicating that the baseline Regression Tree performed marginally better on those two metrics. However, the Boosted Tree achieved a lower MAE of **1456.45** compared with **1470.34** for the Regression Tree, indicating a smaller average absolute prediction error.
+
+The Random Forest produced the weakest test-set performance of the three models. Overall, the Regression Tree and Boosted Tree are currently the strongest candidates, although neither model clearly dominates across every evaluation metric.
+
+Because these results are based on a single train-test split, **10-fold cross-validation** will be used next to provide a more reliable comparison of the models before selecting the best-performing method.
+
+# Model Comparison Using 10-Fold Cross-Validation
+
+## Assignment Prompt
+
+Compare all methods tried using 10-fold cross-validation. Interpret the results. Which model performs best? Does the result make sense? Why or why not?
+
+## Response
+
+A single train-test split provides only one estimate of model performance. To obtain a more stable comparison, the Regression Tree, Random Forest, and Boosted Tree models are evaluated using the same **10-fold cross-validation folds**.
+
+The Module 6 codebook uses cross-validation to evaluate tree-based models because performance can vary depending on the particular observations used for training and validation. 
+
+### Create 10-Fold Cross-Validation Folds
+
+```{r}
+#| label: cv-folds
+
+set.seed(6540)
+
+cv_folds <-
+  vfold_cv(
+    retail_train,
+    v = 10
+  )
+```
+
+### Regression Tree Cross-Validation
+
+```{r}
+#| label: tree-cv
+
+tree_cv <-
+  fit_resamples(
+    tree_workflow,
+    resamples = cv_folds,
+    metrics = metric_set(rmse, mae, rsq)
+  )
+
+collect_metrics(tree_cv)
+```
+
+### Random Forest Cross-Validation
+
+```{r}
+#| label: rf-cv
+
+# Use fewer trees during cross-validation to reduce computation time
+rf_cv_spec <-
+  rand_forest(
+    trees = 100,
+    mtry = 5,
+    min_n = 10
+  ) |>
+  set_engine("ranger") |>
+  set_mode("regression")
+
+rf_cv_workflow <-
+  workflow() |>
+  add_recipe(retail_recipe) |>
+  add_model(rf_cv_spec)
+
+rf_cv <-
+  fit_resamples(
+    rf_cv_workflow,
+    resamples = cv_folds,
+    metrics = metric_set(rmse, mae, rsq)
+  )
+
+collect_metrics(rf_cv)
+```
+
+### Boosted Tree Cross-Validation
+
+```{r}
+#| label: boost-cv
+
+boost_cv <-
+  fit_resamples(
+    boost_workflow,
+    resamples = cv_folds,
+    metrics = metric_set(rmse, mae, rsq)
+  )
+
+collect_metrics(boost_cv)
+```
+
+### Cross-Validation Comparison Table
+
+```{r}
+#| label: cv-comparison
+
+cv_comparison <-
+  bind_rows(
+    collect_metrics(tree_cv) |>
+      mutate(Model = "Regression Tree"),
+    collect_metrics(rf_cv) |>
+      mutate(Model = "Random Forest"),
+    collect_metrics(boost_cv) |>
+      mutate(Model = "Boosted Tree")
+  ) |>
+  select(
+    Model,
+    .metric,
+    mean,
+    std_err
+  )
+
+cv_comparison
+```
+
+## Interpretation
+
+The 10-fold cross-validation results indicate that the **Boosted Tree** produced the strongest overall predictive performance among the three tree-based methods evaluated.
+
+The Boosted Tree achieved the lowest average RMSE of approximately **1988.14** and the lowest average MAE of approximately **1463.59**. It also produced the highest average R-squared value of approximately **0.4051**, meaning that it explained about **40.5% of the variation in Sales Revenue** across the validation folds.
+
+The baseline Regression Tree performed very similarly, with an average RMSE of **1990.63**, an MAE of **1483.47**, and an R-squared value of **0.4031**. Therefore, the improvement in RMSE and R-squared from boosting was relatively small, although the Boosted Tree produced a more noticeable improvement in MAE.
+
+The Random Forest produced the weakest cross-validated performance, with an RMSE of approximately **2104.34**, an MAE of **1593.92**, and an R-squared value of **0.3655**.
+
+Overall, the **Boosted Tree is selected as the best-performing model** because it achieved the lowest prediction errors and highest R-squared value under 10-fold cross-validation. This result is reasonable because boosting builds trees sequentially, allowing later trees to focus on errors made by earlier trees and potentially capture relationships that a single Regression Tree may miss. However, the small difference between the Boosted Tree and Regression Tree also suggests that the additional complexity of boosting provides only a modest improvement for this dataset.
+
+# Feature Importance
+
+## Assignment Prompt
+
+Produce a chart that shows the importance of features. Is the result reasonable? Why or why not?
+
+## Response
+
+Because the Boosted Tree produced the strongest overall performance under 10-fold cross-validation, feature importance is examined using the fitted Boosted Tree model. Feature importance indicates which predictors contributed most strongly to the model's predictions of Sales Revenue.
+
+### Feature Importance Chart
+
+```{r}
+#| label: fig-feature-importance
+#| fig-cap: "Top 15 Features for Predicting Sales Revenue"
+#| fig-height: 6
+#| code-fold: true
+
+xgb_engine <-
+  extract_fit_engine(boost_fit)
+
+importance_tbl <-
+  xgboost::xgb.importance(
+    model = xgb_engine
+  )
+
+importance_tbl |>
+  slice_head(n = 15) |>
+  ggplot(
+    aes(
+      x = reorder(Feature, Gain),
+      y = Gain
+    )
+  ) +
+  geom_col(fill = "#23351F") +
+  coord_flip() +
+  scale_y_continuous(
+    labels = scales::percent_format()
+  ) +
+  labs(
+    x = NULL,
+    y = "Importance (Gain)",
+    title = "Most Important Features for\nPredicting Sales Revenue"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+Figure @fig-feature-importance displays the 15 features with the greatest contribution to the Boosted Tree model. **Gain** represents the relative improvement in model performance associated with splits involving each feature.
+
+## Interpretation
+
+The feature-importance results show that **Units Sold** is by far the most important predictor of Sales Revenue in the Boosted Tree model. It accounts for the majority of the model's feature importance as measured by Gain. This result is reasonable because selling a greater number of units is directly associated with the amount of revenue generated.
+
+**Marketing Spend (USD)** was the next most important predictor, although its contribution was substantially smaller than Units Sold. This suggests that marketing activity provides additional information for predicting Sales Revenue but is not nearly as influential as actual sales volume.
+
+The results are also relevant to **Research Objective 4** because multiple Product Category variables appear among the most important predictors. In particular, **Furniture** and **Groceries** rank near the top of the feature-importance chart, while **Electronics** also contributes predictive information. This indicates that Product Category helps the model distinguish differences in Sales Revenue even after considering Units Sold, Marketing Spend, Discount Percentage, and other retail characteristics.
+
+**Discount Percentage** also appears among the more important predictors, although its contribution is much smaller than Units Sold. Because feature importance measures predictive contribution rather than the direction or causal effect of a variable, this chart does not establish that increasing or decreasing discounts will cause Sales Revenue to change. Instead, it indicates that Discount Percentage provides useful information to the model when predicting revenue.
+
+Overall, the feature-importance results are reasonable. Sales volume is the dominant predictor of Sales Revenue, while Product Category, Marketing Spend, and Discount Percentage provide additional predictive information. The presence of several Product Category variables among the leading features supports the importance of considering category differences when evaluating retail performance and promotional strategies.
+
+# Decision Tree Pruning
+
+## Assignment Prompt
+
+Using the `fit_tree_cp()` function, fit decision trees across `cost_complexity` values of `c(0.0001, 0.001, 0.005, 0.01, 0.05, 0.10)`.
+
+Plot train vs. test performance across all `cp` values. Identify the optimal `cp`, determine the number of leaf nodes at that value, and explain why a very large tree may perform worse on new observations than a smaller tree.
+
+## Response
+
+Because this analysis uses a **Regression Tree** with a continuous outcome, **RMSE** is used in place of AUC for the pruning comparison. AUC is designed for classification problems, whereas RMSE directly measures prediction error for continuous Sales Revenue.
+
+### Fit Trees Across Cost-Complexity Values
+
+```{r}
+#| label: pruning-function
+
+fit_tree_cp <- function(cp_val) {
+
+  spec <-
+    decision_tree(
+      cost_complexity = cp_val
+    ) |>
+    set_engine("rpart") |>
+    set_mode("regression")
+
+  wf <-
+    workflow() |>
+    add_recipe(retail_recipe) |>
+    add_model(spec)
+
+  fitted_model <-
+    fit(
+      wf,
+      data = retail_train
+    )
+
+  train_pred <-
+    augment(
+      fitted_model,
+      new_data = retail_train
+    )
+
+  test_pred <-
+    augment(
+      fitted_model,
+      new_data = retail_test
+    )
+
+  tibble(
+    cp = cp_val,
+    train_rmse = rmse_vec(
+      train_pred$sales_revenue_usd,
+      train_pred$.pred
+    ),
+    test_rmse = rmse_vec(
+      test_pred$sales_revenue_usd,
+      test_pred$.pred
+    )
+  )
+}
+```
+
+```{r}
+#| label: pruning-results
+
+cp_values <-
+  c(
+    0.0001,
+    0.001,
+    0.005,
+    0.01,
+    0.05,
+    0.10
+  )
+
+pruning_results <-
+  map_dfr(
+    cp_values,
+    fit_tree_cp
+  )
+
+pruning_results
+```
+
+### Train vs. Test RMSE
+
+```{r}
+#| label: fig-pruning-rmse
+#| fig-cap: "Training and Test RMSE Across Cost-Complexity Values"
+#| fig-height: 5.5
+
+pruning_results |>
+  pivot_longer(
+    cols = c(train_rmse, test_rmse),
+    names_to = "Dataset",
+    values_to = "RMSE"
+  ) |>
+  mutate(
+    Dataset = recode(
+      Dataset,
+      train_rmse = "Training",
+      test_rmse = "Test"
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = cp,
+      y = RMSE,
+      color = Dataset
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  scale_x_log10() +
+  labs(
+    x = "Cost Complexity (cp)",
+    y = "RMSE",
+    color = "Dataset",
+    title = "Training vs. Test RMSE Across Tree Complexity"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+### Optimal Cost Complexity
+
+```{r}
+#| label: optimal-cp
+
+optimal_cp <-
+  pruning_results |>
+  slice_min(
+    test_rmse,
+    n = 1,
+    with_ties = FALSE
+  )
+
+optimal_cp
+```
+
+### Number of Leaf Nodes
+
+```{r}
+#| label: optimal-tree-leaves
+
+optimal_tree_spec <-
+  decision_tree(
+    cost_complexity = optimal_cp$cp
+  ) |>
+  set_engine("rpart") |>
+  set_mode("regression")
+
+optimal_tree_workflow <-
+  workflow() |>
+  add_recipe(retail_recipe) |>
+  add_model(optimal_tree_spec)
+
+optimal_tree_fit <-
+  fit(
+    optimal_tree_workflow,
+    data = retail_train
+  )
+
+optimal_leaf_nodes <-
+  optimal_tree_fit |>
+  extract_fit_engine() |>
+  pluck("frame") |>
+  filter(var == "<leaf>") |>
+  nrow()
+
+optimal_leaf_nodes
+```
+
+## Interpretation
+
+Because this analysis predicts the continuous outcome **Sales Revenue (USD)**, RMSE was used instead of AUC to evaluate pruning performance. The optimal cost-complexity value was selected as the value with the **lowest test RMSE**.
+
+Among the six cost-complexity values evaluated, **`cp = 0.001`** produced the lowest test RMSE of approximately **1959.35**. At this value, the training RMSE was approximately **1966.52**. The optimal tree contained **24 leaf nodes**.
+
+The results also demonstrate the tradeoff between model complexity and generalization. At the smaller cost-complexity value of **`cp = 0.0001`**, the training RMSE decreased substantially to approximately **1849.80**, indicating that the more complex tree fit the training data more closely. However, its test RMSE increased to approximately **2052.54**. This indicates **overfitting**: the additional complexity allowed the tree to capture patterns and noise that were specific to the training data but did not generalize as well to unseen observations.
+
+As cost complexity increased beyond the optimal value, the tree became more heavily pruned and prediction error also increased. For example, at **`cp = 0.10`**, the test RMSE increased to approximately **2219.08**. This suggests that excessive pruning can also hurt predictive performance because an overly simple tree may fail to capture important relationships in the data.
+
+For a marketing manager, a tree with **200 leaf nodes** may perform worse on new customers than a tree with **15 leaf nodes** because the larger tree can create highly specific rules based on small groups of observations in the training data. Although those rules may improve training accuracy, they may represent random variation rather than stable customer patterns. A smaller tree is more likely to capture broader relationships that generalize to new customers.
+
+In this analysis, the best balance between model fit and generalization occurred at **`cp = 0.001` with 24 leaf nodes**.
+
+# Summary
+
+## Overall Findings
+
+The purpose of this analysis was to predict **Sales Revenue (USD)** using tree-based machine learning methods while examining the importance of **Product Category** and other retail characteristics.
+
+A baseline Regression Tree was first developed and evaluated. Alternative methods were then tested using Random Forest and Boosted Trees. Based on 10-fold cross-validation, the **Boosted Tree produced the strongest overall predictive performance**, with an average RMSE of approximately **1988.14**, an MAE of **1463.59**, and an R-squared value of **0.4051**. The Regression Tree performed very similarly, while the Random Forest produced weaker predictive performance.
+
+Although the Boosted Tree achieved the strongest cross-validated performance, the improvement over the Regression Tree was relatively modest. This demonstrates that increasing model complexity does not automatically lead to substantially better predictions.
+
+## Feature Importance and Research Objective 4
+
+The Boosted Tree feature-importance analysis showed that **Units Sold** was by far the most important predictor of Sales Revenue. Marketing Spend, Product Category, and Discount Percentage also contributed predictive information.
+
+Several Product Category variables appeared among the most important features, including **Furniture, Groceries, and Electronics**. This supports Research Objective 4 by showing that Product Category contains meaningful information for predicting differences in Sales Revenue.
+
+The results suggest that retailers should consider Product Category when evaluating sales performance and promotional strategies rather than assuming that the same approach will perform equally across all categories.
+
+## Decision Tree Pruning
+
+The pruning analysis demonstrated the importance of balancing model complexity and generalization. Among the required cost-complexity values, **`cp = 0.001`** produced the lowest test RMSE of approximately **1959.35** and resulted in a tree with **24 leaf nodes**.
+
+A more complex tree at `cp = 0.0001` achieved a lower training RMSE but a substantially higher test RMSE, providing evidence of overfitting. More aggressive pruning also increased test error. Therefore, the results demonstrate that the best predictive tree is not necessarily the largest or smallest tree, but one that balances flexibility with the ability to generalize to new observations.
+
+## Business Implications
+
+From a business perspective, the results indicate that **sales volume is the strongest predictor of revenue**, while Product Category, Marketing Spend, and Discount Percentage provide additional information that can help explain differences in retail performance.
+
+Retail managers should therefore consider category-specific strategies when making merchandising and promotional decisions. However, the feature-importance results should be interpreted as measures of predictive contribution rather than evidence of causation. Further analysis would be needed to determine whether changing a specific marketing action directly causes an increase in Sales Revenue.
+
+# Appendix
+
+## Project Links
+
+The following links provide access to the project files and published HTML report.
+
+- **GitHub Repository:** [GitHub Repository](https://github.com/tarana7/m09-trees-group-project)
+- **Published HTML Report:** [GitHub Pages](https://tarana7.github.io/m09-trees-group-project/)
+
+## Supporting Materials
+
+- **Module 6 Trees and Ensembles Codebook:** [Trees and Ensembles](https://jaejungca.github.io/trees-ensembles/m06_trees_ensembles.html)
